@@ -60,11 +60,14 @@ final class HeadlessClipboardBridge {
                     throw ToolError.commandFailed(fwdRes.output)
                 }
 
-                let serverCmd = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server 5.1 scid=\(scid) log_level=info video=false audio=false control=true tunnel_forward=true cleanup=false send_dummy_byte=false send_device_meta=false clipboard_autosync=true"
+                let serverCmd = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server 5.1 scid=\(scid) log_level=info video=false audio=false control=true tunnel_forward=true cleanup=false send_dummy_byte=true send_device_meta=false clipboard_autosync=true"
 
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: adbPath)
                 proc.arguments = ["-s", serial, "shell", serverCmd]
+                proc.standardInput = FileHandle.nullDevice
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
                 proc.terminationHandler = { [weak self] _ in
                     Task { @MainActor in
                         guard let self, !self.isStopping else { return }
@@ -159,17 +162,21 @@ final class HeadlessClipboardBridge {
 
     private func connectControlSocket(port: UInt16) async throws {
         var conn: NWConnection?
-        for _ in 0..<25 {
+        for _ in 0..<30 {
             if isStopping { return }
             let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
             let candidate = NWConnection(to: endpoint, using: .tcp)
             let ok = await startConnection(candidate)
             if ok {
-                conn = candidate
-                break
+                // adb forward accepts TCP before scrcpy-server is listening and closes immediately if not ready.
+                // Reading the 1-byte dummy byte verifies scrcpy-server actually accepted the socket.
+                if (try? await receiveExact(on: candidate, length: 1)) != nil {
+                    conn = candidate
+                    break
+                }
             }
             candidate.cancel()
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            try? await Task.sleep(nanoseconds: 150_000_000)
         }
         guard let ctrl = conn else {
             throw ToolError.commandFailed("Timed out connecting to clipboard socket.")
@@ -236,6 +243,11 @@ final class HeadlessClipboardBridge {
                 }
             } catch {
                 break
+            }
+        }
+        if !isStopping {
+            await MainActor.run {
+                self.stop()
             }
         }
     }
