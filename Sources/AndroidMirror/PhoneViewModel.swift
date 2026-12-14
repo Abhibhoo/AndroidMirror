@@ -761,11 +761,17 @@ final class PhoneViewModel: ObservableObject {
     }
 
     func requestNotificationsFromSetup() {
-        requestNotificationPermission()
+        NSApp.activate(ignoringOtherApps: true)
         macOSAlertsEnabled = true
-        Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            refreshSetupDiagnostics()
+        let center = UNUserNotificationCenter.current()
+        let delegate = NotificationBannerDelegate(viewModel: self)
+        self.notificationDelegate = delegate
+        center.delegate = delegate
+
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.refreshSetupDiagnostics()
+            }
         }
     }
 

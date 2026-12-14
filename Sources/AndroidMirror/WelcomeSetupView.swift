@@ -71,6 +71,11 @@ struct WelcomeSetupView: View {
                 vm.refreshSetupDiagnostics()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if step == .permissions {
+                vm.refreshSetupDiagnostics()
+            }
+        }
         .onChange(of: connectMethod) { _, method in
             if step == .connectDevice && method == .qrCode && vm.selectedDevice?.isReady != true {
                 vm.startQRPairing(completeSetupOnSuccess: false)
@@ -196,18 +201,31 @@ struct WelcomeSetupView: View {
             }
 
             VStack(spacing: 12) {
+                let isNotifReady = vm.notificationAuthStatus == .authorized || vm.notificationAuthStatus == .provisional
                 permissionCard(
                     icon: "bell.badge.fill",
                     title: "macOS Notifications",
                     subtitle: "Required for Android notification banners and inline Quick Reply.",
-                    isReady: vm.notificationAuthStatus == .authorized || vm.notificationAuthStatus == .provisional,
+                    isReady: isNotifReady,
                     statusText: notificationStatusText
                 ) {
-                    Button("Allow Notifications") {
-                        vm.requestNotificationsFromSetup()
+                    if !isNotifReady {
+                        if vm.notificationAuthStatus == .denied {
+                            Button("Open Settings") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                        } else {
+                            Button("Allow Notifications") {
+                                vm.requestNotificationsFromSetup()
+                            }
+                            .buttonStyle(.glassProminent)
+                            .controlSize(.small)
+                        }
                     }
-                    .buttonStyle(.glassProminent)
-                    .controlSize(.small)
                 }
 
                 permissionCard(
