@@ -13,6 +13,11 @@ let package = Package(
         .executableTarget(
             name: "AndroidMirror",
             path: "Sources/AndroidMirror"
+        ),
+        .testTarget(
+            name: "AndroidMirrorTests",
+            dependencies: ["AndroidMirror"],
+            path: "Tests/AndroidMirrorTests"
         )
     ]
 )
