@@ -559,7 +559,7 @@ final class PhoneViewModel: ObservableObject {
             while !Task.isCancelled {
                 if let ipPort = await self.service.findMdnsEndpoint(
                     serviceType: "_adb-tls-pairing._tcp",
-                    matchingInstance: serviceName,
+                    matchingInstance: nil,
                     timeoutSeconds: 12.0
                 ) {
                     self.qrPairingStatus = "Pairing with \(ipPort)…"
