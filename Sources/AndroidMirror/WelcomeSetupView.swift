@@ -334,6 +334,13 @@ struct WelcomeSetupView: View {
                                     .foregroundStyle(.secondary)
                             }
 
+                            if let err = vm.errorMessage, !err.isEmpty {
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                    .lineLimit(3)
+                            }
+
                             Button {
                                 vm.startQRPairing(completeSetupOnSuccess: false)
                             } label: {

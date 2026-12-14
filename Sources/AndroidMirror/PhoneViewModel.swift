@@ -4,6 +4,7 @@ import AVFoundation
 import ServiceManagement
 import UserNotifications
 import UniformTypeIdentifiers
+import os.log
 
 @MainActor
 final class PhoneViewModel: ObservableObject {
@@ -548,11 +549,13 @@ final class PhoneViewModel: ObservableObject {
         let randomToken: (Int) -> String = { count in
             String((0..<count).compactMap { _ in charset.randomElement() })
         }
-        let serviceName = "ADB_WIFI_\(randomToken(8))"
+        let serviceName = "studio-\(randomToken(10))"
         let password = randomToken(10)
         qrPairingPayload = "WIFI:T:ADB;S:\(serviceName);P:\(password);;"
         qrPairingStatus = "Waiting for phone to scan QR code…"
         isQRPairingActive = true
+        let qrLog = Logger(subsystem: "com.abhibhoo.AndroidMirror", category: "QRPairing")
+        qrLog.info("Started QR pairing service=\(serviceName, privacy: .public)")
 
         qrPairingTask = Task { [weak self] in
             guard let self else { return }
@@ -562,14 +565,16 @@ final class PhoneViewModel: ObservableObject {
                     matchingInstance: nil,
                     timeoutSeconds: 12.0
                 ) {
+                    qrLog.info("Resolved pairing endpoint \(ipPort, privacy: .public)")
                     self.qrPairingStatus = "Pairing with \(ipPort)…"
                     do {
                         let pairMsg = try await self.service.pairWireless(address: ipPort, code: password)
+                        qrLog.info("Pair succeeded: \(pairMsg, privacy: .public)")
                         let pairingHost = ipPort.split(separator: ":").first.map(String.init)
                         self.qrPairingStatus = "Paired! Connecting…"
 
                         var connectedAddress: String?
-                        for attempt in 0..<3 {
+                        for attempt in 0..<4 {
                             if let connectEndpoint = await self.service.findMdnsEndpoint(
                                 serviceType: "_adb-tls-connect._tcp",
                                 matchingHost: pairingHost,
@@ -580,7 +585,7 @@ final class PhoneViewModel: ObservableObject {
                                     break
                                 }
                             }
-                            if attempt < 2 {
+                            if attempt < 3 {
                                 try? await Task.sleep(for: .milliseconds(250))
                             }
                         }
@@ -601,8 +606,9 @@ final class PhoneViewModel: ObservableObject {
                         Task { await self.refreshDevices(loadAppsIfReady: true) }
                         return
                     } catch {
+                        qrLog.error("QR pair failed: \(error.localizedDescription, privacy: .public)")
                         self.errorMessage = error.localizedDescription
-                        self.qrPairingStatus = "Pairing failed — tap New Code to retry."
+                        self.qrPairingStatus = "Pairing failed: \(error.localizedDescription)"
                         self.isQRPairingActive = false
                         return
                     }
