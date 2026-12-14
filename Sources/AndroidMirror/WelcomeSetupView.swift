@@ -1,37 +1,26 @@
 import SwiftUI
 import AppKit
-import CoreImage.CIFilterBuiltins
 import UserNotifications
 
 struct WelcomeSetupView: View {
     enum Step: Int, CaseIterable {
         case welcome = 1
         case permissions = 2
-        case connectDevice = 3
-        case features = 4
-        case summary = 5
+        case features = 3
+        case summary = 4
 
         var title: String {
             switch self {
             case .welcome: return "Welcome"
             case .permissions: return "Permissions & Tools"
-            case .connectDevice: return "Connect Device"
             case .features: return "Features & Security"
             case .summary: return "All Set"
             }
         }
     }
 
-    private enum ConnectMethod: String, CaseIterable {
-        case qrCode = "QR Code"
-        case usb = "USB-C"
-        case manual = "Manual"
-    }
-
     @ObservedObject var vm: PhoneViewModel
     @State private var step: Step = .welcome
-    @State private var connectMethod: ConnectMethod = .qrCode
-    private let ciContext = CIContext()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -43,7 +32,6 @@ struct WelcomeSetupView: View {
                     switch step {
                     case .welcome: welcomeStep
                     case .permissions: permissionsStep
-                    case .connectDevice: connectStep
                     case .features: featuresStep
                     case .summary: summaryStep
                     }
@@ -62,11 +50,6 @@ struct WelcomeSetupView: View {
             vm.refreshSetupDiagnostics()
         }
         .onChange(of: step) { _, newStep in
-            if newStep == .connectDevice && connectMethod == .qrCode && vm.selectedDevice?.isReady != true {
-                vm.startQRPairing(completeSetupOnSuccess: false)
-            } else {
-                vm.stopQRPairing()
-            }
             if newStep == .permissions || newStep == .features || newStep == .summary {
                 vm.refreshSetupDiagnostics()
             }
@@ -75,16 +58,6 @@ struct WelcomeSetupView: View {
             if step == .permissions {
                 vm.refreshSetupDiagnostics()
             }
-        }
-        .onChange(of: connectMethod) { _, method in
-            if step == .connectDevice && method == .qrCode && vm.selectedDevice?.isReady != true {
-                vm.startQRPairing(completeSetupOnSuccess: false)
-            } else {
-                vm.stopQRPairing()
-            }
-        }
-        .onDisappear {
-            vm.stopQRPairing()
         }
     }
 
@@ -120,19 +93,16 @@ struct WelcomeSetupView: View {
 
             Spacer()
 
-            if step == .connectDevice || step == .features {
+            if step == .features {
                 Button("Skip") {
-                    if let next = Step(rawValue: step.rawValue + 1) {
-                        withAnimation(.snappy(duration: 0.2)) { step = next }
-                    }
+                    withAnimation(.snappy(duration: 0.2)) { step = .summary }
                 }
                 .buttonStyle(.glass)
             }
 
             Button(primaryCTA) {
                 if step == .summary {
-                    vm.stopQRPairing()
-                    vm.completeInitialSetupAndFetchDevice(startMirroring: vm.selectedDevice?.isReady == true)
+                    vm.completeInitialSetupAndOpenDevices()
                 } else if let next = Step(rawValue: step.rawValue + 1) {
                     withAnimation(.snappy(duration: 0.2)) { step = next }
                 }
@@ -146,8 +116,8 @@ struct WelcomeSetupView: View {
     private var primaryCTA: String {
         switch step {
         case .welcome: return "Get Started"
-        case .permissions, .connectDevice, .features: return "Continue"
-        case .summary: return vm.selectedDevice?.isReady == true ? "Finish & Start Mirroring" : "Finish & Open App"
+        case .permissions, .features: return "Continue"
+        case .summary: return "Finish & Open Devices"
         }
     }
 
@@ -261,132 +231,7 @@ struct WelcomeSetupView: View {
         }
     }
 
-    // MARK: - Step 3: Connect Android Device
-
-    private var connectStep: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Connect Your Android Phone")
-                        .font(.title3.bold())
-                    Text("Pair wirelessly with a QR code, plug in via USB-C, or enter an IP address.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Picker("", selection: $connectMethod) {
-                    ForEach(ConnectMethod.allCases, id: \.self) { m in
-                        Text(m.rawValue).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 240)
-            }
-
-            if let dev = vm.selectedDevice, dev.isReady {
-                HStack(spacing: 12) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(.green)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Connected: \(dev.displayName)")
-                            .font(.headline)
-                        Text("\(dev.isWireless ? "Wi-Fi" : "USB-C") • \(dev.serial)")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(14)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-
-            Group {
-                switch connectMethod {
-                case .qrCode:
-                    HStack(spacing: 18) {
-                        if let qrImage = generateQRCode(from: vm.qrPairingPayload) {
-                            Image(nsImage: qrImage)
-                                .interpolation(.none)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: 148, height: 148)
-                                .padding(10)
-                                .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        } else {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.white.opacity(0.08))
-                                .frame(width: 168, height: 168)
-                        }
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("On your phone, open Settings → Developer options → Wireless debugging → Pair device with QR code.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            HStack(spacing: 8) {
-                                if vm.isQRPairingActive {
-                                    ProgressView().controlSize(.small)
-                                }
-                                Text(vm.qrPairingStatus.isEmpty ? "Waiting for phone…" : vm.qrPairingStatus)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Button {
-                                vm.startQRPairing(completeSetupOnSuccess: false)
-                            } label: {
-                                Label("New QR Code", systemImage: "arrow.clockwise")
-                            }
-                            .buttonStyle(.glass)
-                            .controlSize(.small)
-                        }
-                    }
-                case .usb:
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("1. Connect your Android phone using a USB-C cable.")
-                        Text("2. Enable Developer options → USB debugging on the phone.")
-                        Text("3. Tap Allow on the \"Allow USB debugging?\" prompt on your phone screen.")
-                        Button("Check for USB Device") {
-                            Task { await vm.refreshDevices(loadAppsIfReady: true) }
-                        }
-                        .buttonStyle(.glassProminent)
-                        .padding(.top, 4)
-                    }
-                    .font(.callout)
-                case .manual:
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            TextField("192.168.1.68:38325", text: $vm.wirelessAddress)
-                                .textFieldStyle(.roundedBorder)
-                            Button("Connect") {
-                                Task { await vm.connectWireless() }
-                            }
-                            .buttonStyle(.glassProminent)
-                        }
-                        Divider()
-                        HStack {
-                            TextField("Pairing IP:Port", text: $vm.pairingAddress)
-                                .textFieldStyle(.roundedBorder)
-                            TextField("6-digit code", text: $vm.pairingCode)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 110)
-                            Button("Pair & Connect") {
-                                Task { await vm.pairAndConnect() }
-                            }
-                            .buttonStyle(.glass)
-                        }
-                    }
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-    }
-
-    // MARK: - Step 4: Features & Phone Permissions
+    // MARK: - Step 3: Features & Phone Permissions
 
     private var featuresStep: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -553,16 +398,5 @@ struct WelcomeSetupView: View {
             Text(value)
                 .font(.callout.weight(.medium))
         }
-    }
-
-    private func generateQRCode(from string: String) -> NSImage? {
-        guard !string.isEmpty, let data = string.data(using: .utf8) else { return nil }
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = data
-        filter.correctionLevel = "M"
-        guard let outputImage = filter.outputImage else { return nil }
-        let transformed = outputImage.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let cgImage = ciContext.createCGImage(transformed, from: transformed.extent) else { return nil }
-        return NSImage(cgImage: cgImage, size: NSSize(width: transformed.extent.width, height: transformed.extent.height))
     }
 }

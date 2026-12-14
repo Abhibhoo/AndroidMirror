@@ -795,6 +795,14 @@ final class PhoneViewModel: ObservableObject {
         }
     }
 
+    func completeInitialSetupAndOpenDevices() {
+        hasCompletedInitialSetup = true
+        showConnectSheet = true
+        Task {
+            await refreshDevices(loadAppsIfReady: true)
+        }
+    }
+
     func mirrorPhoneScreen(forceScreenOff: Bool? = nil) {
         guard let dev = selectedDevice, dev.isReady else {
             errorMessage = "No ready Android device connected."
