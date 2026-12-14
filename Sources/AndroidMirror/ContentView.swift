@@ -57,15 +57,21 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        HStack(spacing: 0) {
-            collapsibleSidebar
-                .frame(width: isSidebarCollapsed ? 66 : 228)
-                .background(.ultraThinMaterial)
+        Group {
+            if !vm.hasCompletedInitialSetup {
+                WelcomeSetupView(vm: vm)
+            } else {
+                HStack(spacing: 0) {
+                    collapsibleSidebar
+                        .frame(width: isSidebarCollapsed ? 66 : 228)
+                        .background(.ultraThinMaterial)
 
-            Divider()
+                    Divider()
 
-            detailContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    detailContent
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
         }
         .toolbar {
             ToolbarItem(placement: .navigation) {
@@ -188,16 +194,6 @@ struct ContentView: View {
         }
         .sheet(isPresented: $vm.showPasscodeEnrollSheet) {
             PasscodeEnrollmentSheet(vm: vm)
-        }
-        .onAppear {
-            if !vm.hasCompletedInitialSetup {
-                selectedSection = .settings
-            }
-        }
-        .onChange(of: vm.hasCompletedInitialSetup) { _, completed in
-            if completed && selectedSection == .settings {
-                selectedSection = .apps
-            }
         }
     }
 
@@ -1331,34 +1327,15 @@ struct OptionsView: View {
 
     var body: some View {
         Form {
-            if !vm.hasCompletedInitialSetup {
-                Section("First-Time Setup") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Connect your Android phone via USB-C or Wireless Debugging, then finish setup to automatically mirror your phone on future launches.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        HStack(spacing: 10) {
-                            Button("Connect / Pair Phone…") {
-                                vm.showConnectSheet = true
-                            }
-                            .buttonStyle(.borderedProminent)
-
-                            Button("Complete Setup & Fetch Device") {
-                                vm.completeInitialSetupAndFetchDevice()
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-
             Section("Background & Startup") {
                 Toggle("Keep running in background when window is closed", isOn: $vm.runInBackground)
                 Toggle("Launch at Login", isOn: Binding(
                     get: { vm.launchAtLogin },
                     set: { vm.setLaunchAtLogin($0) }
                 ))
+                Button("Run Welcome Setup Again…") {
+                    vm.hasCompletedInitialSetup = false
+                }
             }
 
             Section("App Window Mode") {

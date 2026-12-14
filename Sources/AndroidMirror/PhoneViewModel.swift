@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import AVFoundation
 import ServiceManagement
 import UserNotifications
 import UniformTypeIdentifiers
@@ -45,6 +46,9 @@ final class PhoneViewModel: ObservableObject {
     @Published var qrPairingStatus: String = ""
     @Published var isQRPairingActive: Bool = false
     @Published var showConnectSheet = false
+    @Published var notificationAuthStatus: UNAuthorizationStatus = .notDetermined
+    @Published var isVirtualCameraActive: Bool = false
+    @Published var isRemoteControlRestricted: Bool? = nil
     private var qrPairingTask: Task<Void, Never>?
     private var tcpipEnabledSerials = Set<String>()
 
@@ -723,10 +727,62 @@ final class PhoneViewModel: ObservableObject {
         }
     }
 
-    func completeInitialSetupAndFetchDevice() {
+    var hasADBInstalled: Bool { service.adbPath != nil }
+    var hasScrcpyServerAvailable: Bool {
+        if let bundled = Bundle.main.url(forResource: "scrcpy-server", withExtension: nil)?.path,
+           FileManager.default.fileExists(atPath: bundled) {
+            return true
+        }
+        return [
+            "/opt/homebrew/Cellar/scrcpy/5.1/share/scrcpy/scrcpy-server",
+            "/opt/homebrew/share/scrcpy/scrcpy-server",
+            "/usr/local/share/scrcpy/scrcpy-server"
+        ].contains { FileManager.default.fileExists(atPath: $0) } || service.scrcpyPath != nil
+    }
+
+    func refreshSetupDiagnostics() {
+        let session = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.external, .continuityCamera],
+            mediaType: .video,
+            position: .unspecified
+        )
+        isVirtualCameraActive = session.devices.contains { $0.localizedName.contains("Android Mirror") }
+
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let status = settings.authorizationStatus
+            Task { @MainActor in
+                self?.notificationAuthStatus = status
+            }
+        }
+        Task { await checkRemoteControlPermission() }
+    }
+
+    func requestNotificationsFromSetup() {
+        requestNotificationPermission()
+        macOSAlertsEnabled = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            refreshSetupDiagnostics()
+        }
+    }
+
+    func checkRemoteControlPermission() async {
+        guard let dev = selectedDevice, dev.isReady else {
+            isRemoteControlRestricted = nil
+            return
+        }
+        if let res = try? await service.runADB(["shell", "input", "keyevent", "0"], serial: dev.serial) {
+            isRemoteControlRestricted = res.output.contains("INJECT_EVENTS") || res.output.contains("SecurityException")
+        }
+    }
+
+    func completeInitialSetupAndFetchDevice(startMirroring: Bool = false) {
         hasCompletedInitialSetup = true
         Task {
             await refreshDevices(loadAppsIfReady: true)
+            if startMirroring && selectedDevice?.isReady == true {
+                mirrorPhoneScreen()
+            }
         }
     }
 
