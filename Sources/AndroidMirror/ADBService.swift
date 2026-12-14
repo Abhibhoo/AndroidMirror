@@ -257,6 +257,17 @@ final class ADBService: Sendable {
     }
 
     func findMdnsEndpoint(serviceType: String, matchingInstance: String? = nil, matchingHost: String? = nil) async -> String? {
+        let bonjourType = serviceType.hasSuffix(".") ? serviceType : "\(serviceType)."
+        if let endpoint = await BonjourMdnsFinder.findEndpoint(
+            serviceType: bonjourType,
+            matchingInstance: matchingInstance,
+            matchingHost: matchingHost,
+            timeoutSeconds: 0.7
+        ) {
+            return endpoint
+        }
+
+        // Fallback to adb mdns services
         guard let mdnsRes = try? await runADB(["mdns", "services"]), mdnsRes.exitCode == 0 else {
             return nil
         }
@@ -1358,5 +1369,94 @@ final class ADBService: Sendable {
         }
         try validateADBResult(res, context: "Get phone clipboard")
         return res.output.trimmingCharacters(in: .newlines)
+    }
+}
+
+/// Native macOS Bonjour (`mDNSResponder`) browser + IPv4 resolver for `_adb-tls-pairing._tcp` / `_adb-tls-connect._tcp`.
+private final class BonjourMdnsFinder: NSObject, NetServiceBrowserDelegate, NetServiceDelegate, @unchecked Sendable {
+    private let browser = NetServiceBrowser()
+    private var services: [NetService] = []
+    private let matchingInstance: String?
+    private let matchingHost: String?
+    private var continuation: CheckedContinuation<String?, Never>?
+    private var timeoutWork: DispatchWorkItem?
+
+    static func findEndpoint(
+        serviceType: String,
+        matchingInstance: String?,
+        matchingHost: String?,
+        timeoutSeconds: TimeInterval
+    ) async -> String? {
+        await withCheckedContinuation { cont in
+            DispatchQueue.main.async {
+                let finder = BonjourMdnsFinder(
+                    matchingInstance: matchingInstance,
+                    matchingHost: matchingHost,
+                    continuation: cont
+                )
+                finder.start(serviceType: serviceType, timeoutSeconds: timeoutSeconds)
+            }
+        }
+    }
+
+    private init(matchingInstance: String?, matchingHost: String?, continuation: CheckedContinuation<String?, Never>) {
+        self.matchingInstance = matchingInstance
+        self.matchingHost = matchingHost
+        self.continuation = continuation
+        super.init()
+    }
+
+    private func start(serviceType: String, timeoutSeconds: TimeInterval) {
+        browser.delegate = self
+        browser.searchForServices(ofType: serviceType, inDomain: "local.")
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.finish(with: nil)
+        }
+        timeoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds, execute: work)
+    }
+
+    private func finish(with result: String?) {
+        guard let cont = continuation else { return }
+        continuation = nil
+        timeoutWork?.cancel()
+        timeoutWork = nil
+        browser.stop()
+        for svc in services {
+            svc.stop()
+            svc.delegate = nil
+        }
+        services.removeAll()
+        cont.resume(returning: result)
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        if let matchingInstance, !service.name.contains(matchingInstance) {
+            return
+        }
+        services.append(service)
+        service.delegate = self
+        service.resolve(withTimeout: 2.0)
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        guard sender.port > 0, let addresses = sender.addresses else { return }
+        for addrData in addresses {
+            let ip = addrData.withUnsafeBytes { rawBuf -> String? in
+                guard let sa = rawBuf.bindMemory(to: sockaddr.self).baseAddress else { return nil }
+                guard sa.pointee.sa_family == sa_family_t(AF_INET) else { return nil }
+                var sin = rawBuf.load(as: sockaddr_in.self)
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                return inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)).map { String(cString: $0) }
+            }
+            if let ip {
+                if let matchingHost, ip != matchingHost {
+                    continue
+                }
+                finish(with: "\(ip):\(sender.port)")
+                return
+            }
+        }
     }
 }
