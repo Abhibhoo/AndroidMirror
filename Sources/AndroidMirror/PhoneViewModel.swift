@@ -136,6 +136,11 @@ final class PhoneViewModel: ObservableObject {
             updateClipboardBridge()
         }
     }
+    @Published var syncImagesEnabled: Bool = UserDefaults.standard.object(forKey: "syncImagesEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(syncImagesEnabled, forKey: "syncImagesEnabled")
+        }
+    }
     @Published var phoneClipboardPreview: String = ""
     private lazy var clipboardBridge = HeadlessClipboardBridge(adbService: service)
     private var lastMacChangeCount: Int = NSPasteboard.general.changeCount
@@ -1547,7 +1552,8 @@ final class PhoneViewModel: ObservableObject {
                         self.lastMacChangeCount = pb.changeCount
                         if let text = pb.string(forType: .string), !text.isEmpty {
                             self.phoneClipboardPreview = text
-                        } else if let img = NSImage(pasteboard: pb),
+                        } else if self.syncImagesEnabled,
+                                  let img = NSImage(pasteboard: pb),
                                   let tiff = img.tiffRepresentation,
                                   let rep = NSBitmapImageRep(data: tiff),
                                   let png = rep.representation(using: .png, properties: [:]) {

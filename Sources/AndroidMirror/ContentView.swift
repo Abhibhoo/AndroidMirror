@@ -1329,6 +1329,7 @@ struct OptionsView: View {
         Form {
             Section("Background & Startup") {
                 Toggle("Keep running in background when window is closed", isOn: $vm.runInBackground)
+                Toggle("Sync images between phone and Mac", isOn: $vm.syncImagesEnabled)
                 Toggle("Launch at Login", isOn: Binding(
                     get: { vm.launchAtLogin },
                     set: { vm.setLaunchAtLogin($0) }
