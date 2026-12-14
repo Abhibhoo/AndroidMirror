@@ -256,13 +256,18 @@ final class ADBService: Sendable {
         throw ToolError.commandFailed(out.isEmpty ? "Failed to pair with \(cleanedAddr)" : out)
     }
 
-    func findMdnsEndpoint(serviceType: String, matchingInstance: String? = nil, matchingHost: String? = nil) async -> String? {
+    func findMdnsEndpoint(
+        serviceType: String,
+        matchingInstance: String? = nil,
+        matchingHost: String? = nil,
+        timeoutSeconds: TimeInterval = 4.0
+    ) async -> String? {
         let bonjourType = serviceType.hasSuffix(".") ? serviceType : "\(serviceType)."
         if let endpoint = await BonjourMdnsFinder.findEndpoint(
             serviceType: bonjourType,
             matchingInstance: matchingInstance,
             matchingHost: matchingHost,
-            timeoutSeconds: 0.7
+            timeoutSeconds: timeoutSeconds
         ) {
             return endpoint
         }
@@ -1437,7 +1442,12 @@ private final class BonjourMdnsFinder: NSObject, NetServiceBrowserDelegate, NetS
         }
         services.append(service)
         service.delegate = self
-        service.resolve(withTimeout: 2.0)
+        service.resolve(withTimeout: 5.0)
+    }
+
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        // Retry resolution once if Bonjour returned a transient error while phone is advertising
+        sender.resolve(withTimeout: 3.0)
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) {

@@ -559,7 +559,8 @@ final class PhoneViewModel: ObservableObject {
             while !Task.isCancelled {
                 if let ipPort = await self.service.findMdnsEndpoint(
                     serviceType: "_adb-tls-pairing._tcp",
-                    matchingInstance: serviceName
+                    matchingInstance: serviceName,
+                    timeoutSeconds: 12.0
                 ) {
                     self.qrPairingStatus = "Pairing with \(ipPort)…"
                     do {
@@ -568,17 +569,18 @@ final class PhoneViewModel: ObservableObject {
                         self.qrPairingStatus = "Paired! Connecting…"
 
                         var connectedAddress: String?
-                        for attempt in 0..<6 {
+                        for attempt in 0..<3 {
                             if let connectEndpoint = await self.service.findMdnsEndpoint(
                                 serviceType: "_adb-tls-connect._tcp",
-                                matchingHost: pairingHost
+                                matchingHost: pairingHost,
+                                timeoutSeconds: 4.0
                             ) {
                                 if let _ = try? await self.service.connectWireless(address: connectEndpoint) {
                                     connectedAddress = connectEndpoint
                                     break
                                 }
                             }
-                            if attempt < 5 {
+                            if attempt < 2 {
                                 try? await Task.sleep(for: .milliseconds(250))
                             }
                         }
