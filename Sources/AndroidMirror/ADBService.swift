@@ -1379,6 +1379,9 @@ final class ADBService: Sendable {
 
 /// Native macOS Bonjour (`mDNSResponder`) browser + IPv4 resolver for `_adb-tls-pairing._tcp` / `_adb-tls-connect._tcp`.
 private final class BonjourMdnsFinder: NSObject, NetServiceBrowserDelegate, NetServiceDelegate, @unchecked Sendable {
+    private nonisolated(unsafe) static var activeFinders: [ObjectIdentifier: BonjourMdnsFinder] = [:]
+    private final class Holder: @unchecked Sendable { var finder: BonjourMdnsFinder? }
+
     private let browser = NetServiceBrowser()
     private var services: [NetService] = []
     private let matchingInstance: String?
@@ -1392,14 +1395,23 @@ private final class BonjourMdnsFinder: NSObject, NetServiceBrowserDelegate, NetS
         matchingHost: String?,
         timeoutSeconds: TimeInterval
     ) async -> String? {
-        await withCheckedContinuation { cont in
+        let holder = Holder()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                DispatchQueue.main.async {
+                    let finder = BonjourMdnsFinder(
+                        matchingInstance: matchingInstance,
+                        matchingHost: matchingHost,
+                        continuation: cont
+                    )
+                    holder.finder = finder
+                    activeFinders[ObjectIdentifier(finder)] = finder
+                    finder.start(serviceType: serviceType, timeoutSeconds: timeoutSeconds)
+                }
+            }
+        } onCancel: {
             DispatchQueue.main.async {
-                let finder = BonjourMdnsFinder(
-                    matchingInstance: matchingInstance,
-                    matchingHost: matchingHost,
-                    continuation: cont
-                )
-                finder.start(serviceType: serviceType, timeoutSeconds: timeoutSeconds)
+                holder.finder?.finish(with: nil)
             }
         }
     }
@@ -1423,6 +1435,7 @@ private final class BonjourMdnsFinder: NSObject, NetServiceBrowserDelegate, NetS
     }
 
     private func finish(with result: String?) {
+        Self.activeFinders.removeValue(forKey: ObjectIdentifier(self))
         guard let cont = continuation else { return }
         continuation = nil
         timeoutWork?.cancel()
