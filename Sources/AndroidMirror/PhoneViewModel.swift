@@ -541,7 +541,7 @@ final class PhoneViewModel: ObservableObject {
         }
     }
 
-    func startQRPairing() {
+    func startQRPairing(completeSetupOnSuccess: Bool = true) {
         stopQRPairing()
         errorMessage = nil
         let charset = Array("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
@@ -568,8 +568,7 @@ final class PhoneViewModel: ObservableObject {
                         self.qrPairingStatus = "Paired! Connecting…"
 
                         var connectedAddress: String?
-                        for _ in 0..<8 {
-                            try? await Task.sleep(for: .milliseconds(500))
+                        for attempt in 0..<6 {
                             if let connectEndpoint = await self.service.findMdnsEndpoint(
                                 serviceType: "_adb-tls-connect._tcp",
                                 matchingHost: pairingHost
@@ -579,21 +578,25 @@ final class PhoneViewModel: ObservableObject {
                                     break
                                 }
                             }
+                            if attempt < 5 {
+                                try? await Task.sleep(for: .milliseconds(250))
+                            }
                         }
-                        if connectedAddress == nil {
-                            await self.service.autoDiscoverAndConnect(fallbackAddress: self.wirelessAddress)
-                        } else if let addr = connectedAddress {
+
+                        if let addr = connectedAddress {
                             self.wirelessAddress = addr
                             self.selectedSerial = addr
                             UserDefaults.standard.set(addr, forKey: "lastWirelessAddress")
                         }
 
-                        self.hasCompletedInitialSetup = true
+                        if completeSetupOnSuccess {
+                            self.hasCompletedInitialSetup = true
+                        }
                         self.statusMessage = pairMsg
                         self.qrPairingStatus = "Paired & Connected!"
                         self.isQRPairingActive = false
                         self.showConnectSheet = false
-                        await self.refreshDevices(loadAppsIfReady: true)
+                        Task { await self.refreshDevices(loadAppsIfReady: true) }
                         return
                     } catch {
                         self.errorMessage = error.localizedDescription
@@ -602,7 +605,7 @@ final class PhoneViewModel: ObservableObject {
                         return
                     }
                 }
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .milliseconds(300))
             }
         }
     }

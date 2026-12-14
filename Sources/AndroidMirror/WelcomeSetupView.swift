@@ -63,7 +63,7 @@ struct WelcomeSetupView: View {
         }
         .onChange(of: step) { _, newStep in
             if newStep == .connectDevice && connectMethod == .qrCode && vm.selectedDevice?.isReady != true {
-                vm.startQRPairing()
+                vm.startQRPairing(completeSetupOnSuccess: false)
             } else {
                 vm.stopQRPairing()
             }
@@ -73,7 +73,7 @@ struct WelcomeSetupView: View {
         }
         .onChange(of: connectMethod) { _, method in
             if step == .connectDevice && method == .qrCode && vm.selectedDevice?.isReady != true {
-                vm.startQRPairing()
+                vm.startQRPairing(completeSetupOnSuccess: false)
             } else {
                 vm.stopQRPairing()
             }
@@ -317,7 +317,7 @@ struct WelcomeSetupView: View {
                             }
 
                             Button {
-                                vm.startQRPairing()
+                                vm.startQRPairing(completeSetupOnSuccess: false)
                             } label: {
                                 Label("New QR Code", systemImage: "arrow.clockwise")
                             }
