@@ -1333,6 +1333,18 @@ struct OptionsView: View {
                     get: { vm.launchAtLogin },
                     set: { vm.setLaunchAtLogin($0) }
                 ))
+                if vm.launchAtLoginRequiresApproval {
+                    HStack(spacing: 8) {
+                        Text("Disabled in System Settings → Login Items.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("Open Login Items…") {
+                            vm.openLoginItemsSettings()
+                        }
+                        .font(.caption)
+                    }
+                }
                 Button("Run Welcome Setup Again…") {
                     vm.hasCompletedInitialSetup = false
                 }
@@ -1439,6 +1451,10 @@ struct OptionsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This removes all saved Keychain passcodes, caches, preferences, and App Group data, moves Android Mirror.app to the Trash, and quits.")
+        }
+        .onAppear { vm.refreshLaunchAtLoginStatus() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            vm.refreshLaunchAtLoginStatus()
         }
     }
 }

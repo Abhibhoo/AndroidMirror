@@ -156,6 +156,7 @@ final class PhoneViewModel: ObservableObject {
     }
     private var didAutoMirrorOnLaunch = false
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
+    @Published var launchAtLoginRequiresApproval: Bool = (SMAppService.mainApp.status == .requiresApproval)
 
     @Published var mirrorOptions: MirrorOptions {
         didSet {
@@ -1837,18 +1838,36 @@ final class PhoneViewModel: ObservableObject {
         callPopupController.show()
     }
 
+    func refreshLaunchAtLoginStatus() {
+        let status = SMAppService.mainApp.status
+        launchAtLogin = (status == .enabled)
+        launchAtLoginRequiresApproval = (status == .requiresApproval)
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             if enabled {
-                try SMAppService.mainApp.register()
-                statusMessage = "Enabled Launch at Login"
+                if SMAppService.mainApp.status != .requiresApproval {
+                    try SMAppService.mainApp.register()
+                }
+                refreshLaunchAtLoginStatus()
+                if launchAtLoginRequiresApproval {
+                    statusMessage = "Allow Android Mirror in System Settings → Login Items to finish enabling Launch at Login."
+                    SMAppService.openSystemSettingsLoginItems()
+                } else if launchAtLogin {
+                    statusMessage = "Enabled Launch at Login"
+                }
             } else {
                 try SMAppService.mainApp.unregister()
+                refreshLaunchAtLoginStatus()
                 statusMessage = "Disabled Launch at Login"
             }
-            launchAtLogin = (SMAppService.mainApp.status == .enabled)
         } catch {
-            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            refreshLaunchAtLoginStatus()
             errorMessage = "Could not update Launch at Login: \(error.localizedDescription)"
         }
     }
