@@ -70,6 +70,9 @@ struct WelcomeSetupView: View {
             if newStep == .permissions || newStep == .features || newStep == .summary {
                 vm.refreshSetupDiagnostics()
             }
+            if newStep == .permissions && !vm.hasADBInstalled && !vm.isInstallingADB {
+                Task { await vm.installADBIfNeeded() }
+            }
         }
         .onChange(of: connectMethod) { _, method in
             if step == .connectDevice && method == .qrCode && vm.selectedDevice?.isReady != true {
@@ -239,10 +242,23 @@ struct WelcomeSetupView: View {
                 permissionCard(
                     icon: "terminal.fill",
                     title: "ADB & scrcpy-server",
-                    subtitle: "Powers screen mirroring, file transfer, and device control.",
+                    subtitle: vm.adbInstallError ?? "Powers screen mirroring, file transfer, and device control.",
                     isReady: vm.hasADBInstalled && vm.hasScrcpyServerAvailable,
-                    statusText: (vm.hasADBInstalled && vm.hasScrcpyServerAvailable) ? "Ready" : "Missing"
-                ) { EmptyView() }
+                    statusText: vm.isInstallingADB ? "Installing…" : ((vm.hasADBInstalled && vm.hasScrcpyServerAvailable) ? "Ready" : "Missing")
+                ) {
+                    if vm.isInstallingADB {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if !vm.hasADBInstalled {
+                        Button(vm.adbInstallError == nil ? "Install ADB" : "Retry") {
+                            Task { await vm.installADBIfNeeded() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    } else {
+                        EmptyView()
+                    }
+                }
 
                 permissionCard(
                     icon: "video.fill",

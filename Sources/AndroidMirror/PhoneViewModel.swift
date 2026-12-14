@@ -157,6 +157,8 @@ final class PhoneViewModel: ObservableObject {
     private var didAutoMirrorOnLaunch = false
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
     @Published var launchAtLoginRequiresApproval: Bool = (SMAppService.mainApp.status == .requiresApproval)
+    @Published var isInstallingADB = false
+    @Published var adbInstallError: String?
 
     @Published var mirrorOptions: MirrorOptions {
         didSet {
@@ -752,7 +754,28 @@ final class PhoneViewModel: ObservableObject {
         ].contains { FileManager.default.fileExists(atPath: $0) } || service.scrcpyPath != nil
     }
 
+    func installADBIfNeeded() async {
+        guard !isInstallingADB else { return }
+        service.reloadToolPaths()
+        if hasADBInstalled {
+            objectWillChange.send()
+            return
+        }
+        isInstallingADB = true
+        adbInstallError = nil
+        do {
+            _ = try await service.installADB()
+            statusMessage = "Installed Android Platform Tools (adb)"
+            refreshSetupDiagnostics()
+        } catch {
+            adbInstallError = error.localizedDescription
+        }
+        isInstallingADB = false
+    }
+
     func refreshSetupDiagnostics() {
+        service.reloadToolPaths()
+        objectWillChange.send()
         let session = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.external, .continuityCamera],
             mediaType: .video,

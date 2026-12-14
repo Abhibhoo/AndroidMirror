@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import ImageIO
 import Network
+import os
 import UniformTypeIdentifiers
 
 struct CommandResult: Sendable {
@@ -24,11 +25,37 @@ enum ToolError: LocalizedError {
 }
 
 final class ADBService: Sendable {
-    let adbPath: String?
-    let scrcpyPath: String?
-    private let searchEnvironment: [String: String]
+    private struct ToolConfig: Sendable {
+        var adbPath: String?
+        var scrcpyPath: String?
+        var searchEnvironment: [String: String]
+    }
+
+    private let configLock: OSAllocatedUnfairLock<ToolConfig>
+
+    var adbPath: String? {
+        configLock.withLock { $0.adbPath }
+    }
+
+    var scrcpyPath: String? {
+        configLock.withLock { $0.scrcpyPath }
+    }
+
+    private var searchEnvironment: [String: String] {
+        configLock.withLock { $0.searchEnvironment }
+    }
 
     init() {
+        let initial = Self.resolveToolConfig()
+        self.configLock = OSAllocatedUnfairLock(initialState: initial)
+    }
+
+    func reloadToolPaths() {
+        let updated = Self.resolveToolConfig()
+        configLock.withLock { $0 = updated }
+    }
+
+    private static func resolveToolConfig() -> ToolConfig {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let extraPaths = [
             "/opt/homebrew/bin",
@@ -48,9 +75,46 @@ final class ADBService: Sendable {
             env["ADB"] = resolvedADB
         }
 
-        self.adbPath = resolvedADB
-        self.scrcpyPath = resolvedScrcpy
-        self.searchEnvironment = env
+        return ToolConfig(adbPath: resolvedADB, scrcpyPath: resolvedScrcpy, searchEnvironment: env)
+    }
+
+    @discardableResult
+    func installADB() async throws -> String {
+        reloadToolPaths()
+        if let existing = adbPath {
+            return existing
+        }
+
+        guard let url = URL(string: "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip") else {
+            throw ToolError.commandFailed("Invalid platform-tools download URL.")
+        }
+
+        let (downloadedURL, response) = try await URLSession.shared.download(from: url)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw ToolError.commandFailed("Failed to download Android Platform Tools (HTTP \(http.statusCode)).")
+        }
+
+        let sdkRoot = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Android/sdk", isDirectory: true)
+        try FileManager.default.createDirectory(at: sdkRoot, withIntermediateDirectories: true)
+
+        let tempZip = FileManager.default.temporaryDirectory
+            .appendingPathComponent("platform-tools-\(UUID().uuidString).zip")
+        try? FileManager.default.removeItem(at: tempZip)
+        try FileManager.default.moveItem(at: downloadedURL, to: tempZip)
+        defer { try? FileManager.default.removeItem(at: tempZip) }
+
+        let extract = try await runCommand(executable: "/usr/bin/ditto", arguments: ["-xk", tempZip.path, sdkRoot.path])
+        guard extract.exitCode == 0 else {
+            let msg = extract.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ToolError.commandFailed(msg.isEmpty ? "Could not extract Android Platform Tools." : msg)
+        }
+
+        reloadToolPaths()
+        guard let installedPath = adbPath else {
+            throw ToolError.commandFailed("ADB was extracted but could not be found in \(sdkRoot.path)/platform-tools.")
+        }
+        return installedPath
     }
 
     private static func findBinary(named name: String, in directories: [String]) -> String? {
