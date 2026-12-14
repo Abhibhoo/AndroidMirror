@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import ImageIO
+import Network
 import UniformTypeIdentifiers
 
 struct CommandResult: Sendable {
@@ -72,6 +73,7 @@ final class ADBService: Sendable {
                 process.environment = self.searchEnvironment
 
                 let pipe = Pipe()
+                process.standardInput = FileHandle.nullDevice
                 process.standardOutput = pipe
                 process.standardError = pipe
 
@@ -245,17 +247,114 @@ final class ADBService: Sendable {
         throw ToolError.commandFailed(out.isEmpty ? "Failed to connect to \(cleaned)" : out)
     }
 
+    private enum LocalNetworkProbeResult: Sendable {
+        case reachable
+        case denied
+        case unreachable
+    }
+
+    private func probeLocalNetwork(host: String, port: UInt16) async -> LocalNetworkProbeResult {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return .unreachable }
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        final class ResumeState: @unchecked Sendable {
+            let lock = NSLock()
+            var resumed = false
+        }
+        let state = ResumeState()
+
+        return await withCheckedContinuation { continuation in
+            let finish: @Sendable (LocalNetworkProbeResult) -> Void = { result in
+                state.lock.lock()
+                let shouldResume = !state.resumed
+                state.resumed = true
+                state.lock.unlock()
+                guard shouldResume else { return }
+                connection.cancel()
+                continuation.resume(returning: result)
+            }
+
+            connection.stateUpdateHandler = { connState in
+                switch connState {
+                case .ready:
+                    finish(.reachable)
+                case .waiting(let error):
+                    if connection.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                        finish(.denied)
+                    } else if case .posix(let code) = error, code == .EHOSTUNREACH || code == .EPERM {
+                        // On macOS, EHOSTUNREACH from NWConnection on a LAN IP can indicate Local Network denial.
+                        if connection.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                            finish(.denied)
+                        }
+                    }
+                case .failed:
+                    if connection.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                        finish(.denied)
+                    } else {
+                        finish(.unreachable)
+                    }
+                default:
+                    break
+                }
+            }
+
+            connection.start(queue: DispatchQueue(label: "com.abhibhoo.AndroidMirror.localNetProbe"))
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.0) {
+                if connection.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                    finish(.denied)
+                } else {
+                    finish(.unreachable)
+                }
+            }
+        }
+    }
+
+    private static func parseHostPort(_ address: String) -> (String, UInt16)? {
+        let parts = address.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2, let port = UInt16(parts[1]), !parts[0].isEmpty else { return nil }
+        return (parts[0], port)
+    }
+
     func pairWireless(address: String, code: String) async throws -> String {
         let cleanedAddr = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanedAddr.isEmpty, !cleanedCode.isEmpty else {
             throw ToolError.commandFailed("Enter both the pairing IP:port and the 6-digit pairing code.")
         }
-        let res = try await runADB(["pair", cleanedAddr, cleanedCode])
-        let out = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let hostPort = Self.parseHostPort(cleanedAddr)
+        if let (host, port) = hostPort {
+            if await probeLocalNetwork(host: host, port: port) == .denied {
+                throw ToolError.commandFailed(
+                    "Local Network access is blocked for Android Mirror. Enable it in System Settings → Privacy & Security → Local Network, then try again."
+                )
+            }
+        }
+
+        var res = try await runADB(["pair", cleanedAddr, cleanedCode])
+        var out = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
         if out.lowercased().contains("successfully paired") {
             return out
         }
+
+        let lower = out.lowercased()
+        if lower.contains("protocol fault") || lower.contains("no route to host") {
+            // Restart adb server so it picks up current Local Network state and clears wedged pairing sockets.
+            _ = try? await runADB(["kill-server"])
+            _ = try? await runADB(["start-server"])
+            res = try await runADB(["pair", cleanedAddr, cleanedCode])
+            out = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if out.lowercased().contains("successfully paired") {
+                return out
+            }
+            if (out.lowercased().contains("protocol fault") || out.lowercased().contains("no route to host")),
+               let (host, port) = hostPort,
+               await probeLocalNetwork(host: host, port: port) == .denied {
+                throw ToolError.commandFailed(
+                    "Local Network access is blocked for Android Mirror. Enable it in System Settings → Privacy & Security → Local Network, then try again."
+                )
+            }
+        }
+
         throw ToolError.commandFailed(out.isEmpty ? "Failed to pair with \(cleanedAddr)" : out)
     }
 
