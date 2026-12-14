@@ -1,5 +1,7 @@
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
 import android.media.ThumbnailUtils;
 import android.os.Build;
 import android.util.Size;
@@ -73,6 +75,8 @@ public class ThumbDumper {
         Bitmap decoded = BitmapFactory.decodeFile(src.getAbsolutePath(), opts);
         if (decoded == null) return null;
 
+        decoded = applyExifOrientation(src, decoded);
+
         int w = decoded.getWidth();
         int h = decoded.getHeight();
         float scale = 260f / Math.max(w, h);
@@ -82,5 +86,45 @@ public class ThumbDumper {
             return scaled;
         }
         return decoded;
+    }
+
+    private static Bitmap applyExifOrientation(File src, Bitmap bitmap) {
+        try {
+            ExifInterface exif = new ExifInterface(src.getAbsolutePath());
+            int orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+            Matrix matrix = new Matrix();
+            switch (orientation) {
+                case ExifInterface.ORIENTATION_ROTATE_90:
+                    matrix.postRotate(90f);
+                    break;
+                case ExifInterface.ORIENTATION_ROTATE_180:
+                    matrix.postRotate(180f);
+                    break;
+                case ExifInterface.ORIENTATION_ROTATE_270:
+                    matrix.postRotate(270f);
+                    break;
+                case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                    matrix.postScale(-1f, 1f);
+                    break;
+                case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                    matrix.postScale(1f, -1f);
+                    break;
+                case ExifInterface.ORIENTATION_TRANSPOSE:
+                    matrix.postRotate(90f);
+                    matrix.postScale(-1f, 1f);
+                    break;
+                case ExifInterface.ORIENTATION_TRANSVERSE:
+                    matrix.postRotate(270f);
+                    matrix.postScale(-1f, 1f);
+                    break;
+                default:
+                    return bitmap;
+            }
+            Bitmap rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+            if (rotated != bitmap) bitmap.recycle();
+            return rotated;
+        } catch (Throwable ignored) {
+            return bitmap;
+        }
     }
 }

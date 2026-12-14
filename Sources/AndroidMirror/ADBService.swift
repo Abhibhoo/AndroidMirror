@@ -1,4 +1,7 @@
 import Foundation
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 
 struct CommandResult: Sendable {
     let exitCode: Int32
@@ -401,7 +404,7 @@ final class ADBService: Sendable {
     var thumbCacheDirectory: URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches")
-        let dir = caches.appendingPathComponent("AndroidMirror/thumbs", isDirectory: true)
+        let dir = caches.appendingPathComponent("AndroidMirror/thumbs_v2", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -452,7 +455,7 @@ final class ADBService: Sendable {
         _ = try await runADB(["push", jarURL.path, "/data/local/tmp/thumb_dumper.jar"], serial: serial)
         _ = try await runADB(["push", tempListURL.path, "/data/local/tmp/thumb_paths.txt"], serial: serial)
         let dumpRes = try await runADB(
-            ["shell", "CLASSPATH=/data/local/tmp/thumb_dumper.jar app_process / ThumbDumper /data/local/tmp/thumb_paths.txt /data/local/tmp/media_thumbs"],
+            ["shell", "CLASSPATH=/data/local/tmp/thumb_dumper.jar app_process / ThumbDumper /data/local/tmp/thumb_paths.txt /data/local/tmp/media_thumbs_v2"],
             serial: serial
         )
         try validateADBResult(dumpRes, context: "Generate thumbnails")
@@ -462,7 +465,7 @@ final class ADBService: Sendable {
             DispatchQueue.global(qos: .userInitiated).async {
                 let adbProc = Process()
                 adbProc.executableURL = URL(fileURLWithPath: adbPath)
-                adbProc.arguments = ["-s", serial, "exec-out", "tar", "-cf", "-", "-C", "/data/local/tmp/media_thumbs", "."]
+                adbProc.arguments = ["-s", serial, "exec-out", "tar", "-cf", "-", "-C", "/data/local/tmp/media_thumbs_v2", "."]
                 adbProc.environment = self.searchEnvironment
 
                 let tarProc = Process()
@@ -484,7 +487,69 @@ final class ADBService: Sendable {
                 }
             }
         }
+        await applyMediaStoreOrientations(serial: serial, files: media, cacheDir: cacheDir)
         return loadCachedThumbnails(for: files)
+    }
+
+    private func applyMediaStoreOrientations(serial: String, files: [PhoneFile], cacheDir: URL) async {
+        guard let res = try? await runADB(
+            ["shell", "content", "query", "--uri", "content://media/external/images/media", "--projection", "_data:orientation"],
+            serial: serial
+        ), res.exitCode == 0 else { return }
+
+        var orientations: [String: Int] = [:]
+        for line in res.output.components(separatedBy: .newlines) {
+            let row = parseContentRow(line)
+            if let path = row["_data"], let degStr = row["orientation"], let deg = Int(degStr), deg != 0 {
+                orientations[path] = deg
+            }
+        }
+        guard !orientations.isEmpty else { return }
+
+        for file in files {
+            guard let deg = orientations[file.remotePath], [90, 180, 270].contains(deg) else { continue }
+            let thumbURL = cacheDir.appendingPathComponent(thumbFileName(for: file.remotePath, name: file.name))
+            rotateJPEGInPlace(at: thumbURL, clockwiseDegrees: deg)
+        }
+    }
+
+    private func rotateJPEGInPlace(at url: URL, clockwiseDegrees: Int) {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
+        let w = cgImage.width
+        let h = cgImage.height
+        let swapAxes = (clockwiseDegrees == 90 || clockwiseDegrees == 270)
+        let outW = swapAxes ? h : w
+        let outH = swapAxes ? w : h
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: outW,
+            height: outH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cgImage.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return }
+
+        switch clockwiseDegrees {
+        case 90:
+            ctx.translateBy(x: 0, y: CGFloat(outH))
+            ctx.rotate(by: -.pi / 2)
+        case 180:
+            ctx.translateBy(x: CGFloat(outW), y: CGFloat(outH))
+            ctx.rotate(by: .pi)
+        case 270:
+            ctx.translateBy(x: CGFloat(outW), y: 0)
+            ctx.rotate(by: .pi / 2)
+        default:
+            return
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let rotated = ctx.makeImage(),
+              let dst = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dst, rotated, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        CGImageDestinationFinalize(dst)
     }
 
     func listPhoneFiles(serial: String) async throws -> [PhoneFile] {
