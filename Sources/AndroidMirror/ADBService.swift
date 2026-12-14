@@ -503,7 +503,7 @@ final class ADBService: Sendable {
     var thumbCacheDirectory: URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches")
-        let dir = caches.appendingPathComponent("AndroidMirror/thumbs_v2", isDirectory: true)
+        let dir = caches.appendingPathComponent("AndroidMirror/thumbs_v3", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -560,6 +560,10 @@ final class ADBService: Sendable {
         try validateADBResult(dumpRes, context: "Generate thumbnails")
 
         let cacheDir = thumbCacheDirectory
+        let stagingDir = cacheDir.appendingPathComponent(".staging_\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 let adbProc = Process()
@@ -569,7 +573,7 @@ final class ADBService: Sendable {
 
                 let tarProc = Process()
                 tarProc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-                tarProc.arguments = ["-xf", "-", "-C", cacheDir.path]
+                tarProc.arguments = ["-xf", "-", "-C", stagingDir.path]
 
                 let pipe = Pipe()
                 adbProc.standardOutput = pipe
@@ -586,7 +590,15 @@ final class ADBService: Sendable {
                 }
             }
         }
-        await applyMediaStoreOrientations(serial: serial, files: media, cacheDir: cacheDir)
+        await applyMediaStoreOrientations(serial: serial, files: media, cacheDir: stagingDir)
+        let fm = FileManager.default
+        if let items = try? fm.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for item in items {
+                let dest = cacheDir.appendingPathComponent(item.lastPathComponent)
+                try? fm.removeItem(at: dest)
+                try? fm.moveItem(at: item, to: dest)
+            }
+        }
         return loadCachedThumbnails(for: files)
     }
 
@@ -1451,7 +1463,7 @@ final class ADBService: Sendable {
         }
         let body = String(line.dropFirst(4).trimmingCharacters(in: .whitespaces)[firstSpace...]).trimmingCharacters(in: .whitespaces)
         // Parse key=value pairs separated by ", " where keys are known identifiers
-        let keys = ["raw_contact_id=", "display_name=", "data1=", "name=", "number=", "type=", "date=", "duration="]
+        let keys = ["raw_contact_id=", "display_name=", "data1=", "name=", "number=", "type=", "date=", "duration=", "_data=", "orientation="]
         var positions: [(key: String, start: String.Index, valueStart: String.Index)] = []
         for key in keys {
             var searchStart = body.startIndex
